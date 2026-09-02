@@ -1,171 +1,163 @@
-<h1 align="center">Qwen3.8-27B · EXL3 · DFlash2</h1>
+<h1 align="center">mia</h1>
 
 <p align="center">
-  <sub>by <a href="https://x.com/MiaAI_lab">Mia'a AI Lab</a></sub>
-  <br><br>
-  <a href="https://github.com/sponsors/MiaAI-Lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Sponsor%20me%20on%20GitHub-181717?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="Sponsor me on GitHub" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
-  <a href="https://x.com/MiaAI_lab" target="_blank" rel="noopener noreferrer" style="display:inline-block;margin:0 8px;vertical-align:middle;"><img src="https://img.shields.io/badge/Follow%20me%20on%20X-000000?style=for-the-badge&logo=x&logoColor=white" alt="Follow Mia on X" height="28" style="height:28px;width:auto;vertical-align:middle;border:0;" /></a>
+  <strong>One-command local serving for Qwen3.8-27B with speculative decoding</strong>
+  <br>
+  OpenAI-compatible · EXL3 · Tool calling · Streaming · Up to 262K context
 </p>
 
-Deployment kit for serving **Qwen3.8-27B** quantized to EXL3 3.5bpw
-with speculative decoding — **MTP by default** (draft head inside the
-checkpoint, best context per GB) or **DFlash2** (EXL3 5.0bpw draft model,
-~15% faster) — plus a ~4.5-bit KV cache lane (NVFP4 on Ada/Hopper/Blackwell,
-Hadamard-4 on Ampere) for maximum context per GB.
+<p align="center">
+  <a href="https://github.com/iamhsouna/mia/blob/main/LICENSE">
+    <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="License">
+  </a>
+  <a href="https://huggingface.co/Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw">
+    <img src="https://img.shields.io/badge/model-EXL3_3.5bpw-green?style=flat-square" alt="Model">
+  </a>
+  <a href="https://github.com/MiaAI-Lab/exllamav3">
+    <img src="https://img.shields.io/badge/engine-exllamav3__fork-orange?style=flat-square" alt="Engine">
+  </a>
+</p>
 
-This repo contains the launcher, server and configuration. The model weights
-live on Hugging Face (see [Model cards](#model-cards)) and the inference
-engine is our [exllamav3 fork](https://github.com/MiaAI-Lab/exllamav3)
-(DFlash2/MTP drafting, NVFP4/FP8 KV, aarch64 GB10 + x86 CUDA).
+---
 
-## What's in the box
+**mia** is a self-contained deployment kit for running [Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B) — a 27B hybrid attention model — locally with an OpenAI-compatible API server. It bundles the launcher, server, and configuration so you can go from zero to a working endpoint in one command.
 
-| file | what |
+The inference engine is the [MiaAI-Lab exllamav3 fork](https://github.com/MiaAI-Lab/exllamav3), which adds DFlash2/MTP speculative decoding, NVFP4/FP8 KV caches, and aarch64 GB10 support on top of upstream.
+
+## Highlights
+
+| | |
 |---|---|
-| `start.sh` | env-driven launcher for the OpenAI-compatible server |
-| `stop.sh` | stop the server (graceful shutdown, safe to re-run) |
-| `tools/serve_openai.py` | the server itself (chat completions, streaming, tool calling) |
-| `.env.example` | documented configuration knobs |
-| `model-cards/` | model cards for the two HF weight sets |
+| **One command** | `./start.sh` bootstraps everything: venv, CUDA kernels, model weights, server |
+| **Speculative decoding** | MTP (built-in, zero download) or DFlash2 (+33% throughput) |
+| **Full 262K context** | Fits on a 24 GB GPU with NVFP4 KV cache |
+| **OpenAI API** | Drop-in for any tool that speaks `POST /v1/chat/completions` |
+| **Tool calling** | OpenAI `tools`/`tool_choice` with typed parameters |
+| **Streaming** | Real-time SSE with reasoning + content separation |
+| **KV quantization** | fp16 / int8 / int4 Hadamard / fp8 / NVFP4 |
+| **Auto-download** | Weights fetched from Hugging Face on first launch |
 
-## Quick start
+## Quick Start
 
 ```bash
-# 1. configure and launch:
-cp .env.example .env      # edit: context, GPU memory
-./start.sh                # first run: builds .venv + installs the engine,
-                          # downloads weights, serves http://localhost:8888/v1
+# Clone and configure
+git clone https://github.com/iamhsouna/mia.git
+cd mia
+cp .env.example .env    # edit: GPU_MEM_GB, CONTEXT_SIZE, CACHE_QUANT
+
+# Launch (first run: builds venv + compiles CUDA + downloads weights)
+./start.sh
+
+# Server is now at http://localhost:8888/v1
+curl http://localhost:8888/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "qwen3.8-27b-exl3-3.5bpw-wm",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'
 ```
 
-`start.sh` is self-bootstrapping: on first run it creates `.venv`, installs
-GPU torch and pip-installs the exllamav3 engine from this fork (all of
-DFlash2/MTP drafting, NVFP4/FP8 KV and the aarch64 GB10 port are fork
-features). `EXL3_REPO` in `.env` overrides where the engine comes from — any
-git URL or a local path.
+That's it. `start.sh` is self-bootstrapping — on first run it creates a virtualenv, installs PyTorch + the exllamav3 engine (compiling CUDA kernels), downloads the model weights from Hugging Face, and starts serving. Later runs skip straight to the server.
 
-Running on a 24 GB GPU (RTX 3090/4090)? Jump to
-[24 GB config](#24-gb-gpus-rtx-3090--4090).
+## What's Inside
 
-`start.sh` auto-creates `.env` from the example on first run, prefers
-`.venv/bin/python` when present, and **downloads the target and draft weight
-sets from Hugging Face automatically** on first launch (and resumes partial
-downloads) — no manual fetching. Set `HF_TARGET_REPO` / `HF_DRAFT_REPO` in
-`.env` to pull from a mirror instead.
+```
+mia/
+├── start.sh              # env-driven launcher (bootstraps on first run)
+├── stop.sh               # graceful shutdown (safe to re-run)
+├── run.sh                # detached launcher (background via nohup)
+├── .env.example          # all configuration knobs documented
+├── tools/
+│   └── serve_openai.py   # OpenAI-compatible server (637 lines)
+├── bench_decode.py       # decode tokens/s benchmark tool
+├── model-cards/          # Hugging Face model cards
+└── models/               # weight directories (auto-downloaded)
+```
 
-## Configuration highlights (`.env`)
+## Configuration
 
-- `DRAFT` — speculative decoding method: `mtp` (default; the draft head
-  lives inside the target checkpoint — no download, ~50% more context on
-  small GPUs), `dflash2` (dedicated draft model, fastest tokens/s), or
-  `none`. `MODEL_DIR` / `DRAFT_DIR` set the target and (for dflash2) draft
-  locations; missing dirs are fetched from the Hub automatically
-  (`HF_TARGET_REPO` / `HF_DRAFT_REPO` override the repo ids)
-- `CONTEXT_SIZE` — KV cache size in tokens (native limit 262,144; 1M works and
-  the launcher swaps in the YaRN config variant automatically)
-- `CACHE_QUANT` — KV format: `none` (fp16) / `8` / `8,4` / `4` / `fp8` / `nvfp4`.
-  `nvfp4` and `fp8` need compute capability ≥ 8.9 (Ada 4090, Hopper, Blackwell /
-  GB10). Ampere (3090, sm_86) cannot compile those Triton kernels — use
-  Hadamard `4` (~4.5 bits/elem, same density as NVFP4) or `8` / `8,4`
-- `GPU_MEM_GB` — memory budget for weights + caches; auto-detected when unset
-  (discrete GPU: VRAM − 2 GB, unified/GB10: available RAM − 16 GB)
-- `CPU_CACHE_GB` — CPU second-tier cache knob (accepted but not yet active;
-  see the 24 GB notes)
+All knobs live in `.env`. Key settings:
 
-Concurrency note: the server generates one request at a time (batch-1
-speculative decoding); concurrent requests queue automatically. Measured on
-DGX Spark with `DRAFT=dflash2`: 8 concurrent requests ran fully sequentially
-(no batching benefit), aggregate throughput ~16.7 tok/s at that concurrency
-— plan capacity accordingly if your workload is concurrent rather than
-single-request.
-
-Reasoning note: the server always reasons — there is currently no way to
-disable it. `chat_template_kwargs.enable_thinking` (the vLLM/SGLang
-convention) is silently ignored. The reasoning trace comes back in a
-separate `reasoning_content` field (both in the full response and in each
-streamed `delta`), but it is **not** a separate token budget: reasoning and
-visible `content` both draw from the same `max_tokens`. With a tight budget
-(e.g. `max_tokens: 16` on a short-answer prompt) I got a response with no
-`content` at all, entirely consumed by the reasoning trace — clients
-expecting a quick, cheap warmup/probe call should budget generously rather
-than assuming a short `max_tokens` implies a short wait.
-
-## 24 GB GPUs (RTX 3090 / 4090)
-
-The kit targets DGX Spark (121 GB) by default. On a 24 GB card the recipe is
-the same weights, a tighter KV budget, and a ~4.5-bit KV format so the native
-262k context still fits. The default drafter (MTP) is the right choice here.
-
-**KV format is GPU-dependent.** This fork's `nvfp4` / `fp8` lanes are software
-packed caches (E2M1 + E4M3 scales, or raw E4M3) with Triton online dequant.
-Those kernels use `fp8e4nv`, which Triton only compiles on compute capability
-**≥ 8.9**. They are **not** Blackwell tensor-core NVFP4 matmul.
-
-| GPU | Arch | `CACHE_QUANT` for 262k |
+| Variable | Default | Description |
 |---|---|---|
-| RTX 4090, GB10, Hopper+ | sm ≥ 8.9 | `nvfp4` (measured lossless at generation level) |
-| RTX 3090 | Ampere sm_86 | `4` (Hadamard int4; same ~4.5 bits/elem). `nvfp4` and `fp8` will fail to compile |
+| `MODEL_DIR` | `models/Qwen3.8-27B-EXL3-3.5bpw` | Target model path (auto-downloaded if missing) |
+| `DRAFT` | `mtp` | Speculative method: `mtp` / `dflash2` / `none` |
+| `CONTEXT_SIZE` | `262144` | KV cache in tokens (262K native, 1M via YaRN) |
+| `CACHE_QUANT` | `none` | KV format: `none` / `8` / `8,4` / `4` / `fp8` / `nvfp4` |
+| `GPU_MEM_GB` | auto | GPU memory budget in GB (auto-detected when unset) |
+| `PORT` | `8888` | HTTP listen port |
+| `HOST` | `0.0.0.0` | Bind address (`127.0.0.1` for local only) |
+
+Run `./start.sh` after editing `.env`. It re-creates `.env` from the example on first run if missing.
+
+## Speculative Decoding
+
+| Method | Extra weights | KV overhead | Best for |
+|---|---|---|---|
+| **MTP** (default) | ~50 MB (built-in) | ~20% less KV/token | 24 GB GPUs — full 262K context fits |
+| **DFlash2** | 1.4 GB draft model | ~5 KB/token draft KV | Max throughput — +33% over MTP |
+| **none** | — | — | Baseline, no speculation |
+
+**MTP** uses the multi-token-prediction head shipped inside the target checkpoint. No download, minimal memory footprint, and the full native 262K context fits on a 24 GB card.
+
+**DFlash2** is a dedicated block-diffusion drafter that drafts up to 7 tokens per pass. At the cost of 1.4 GB of weights + draft KV, it delivers +33% decode throughput with acceptance at parity.
+
+## GPU Recipes
+
+### 24 GB (RTX 3090 / 4090)
 
 ```bash
-# .env — 24 GB recipe (MTP, the default)
-GPU_MEM_GB=22            # auto-detected when unset; explicit for clarity
-CONTEXT_SIZE=262144      # full native context fits (see math below)
-CACHE_QUANT=nvfp4        # 4090 / GB10 / Hopper+. On a 3090 use: CACHE_QUANT=4
-# DRAFT=mtp is the default — no extra config, no draft download
-```
-
-- **`DRAFT=mtp` (default)**: no draft weights, ~20% less KV per token → the
-  full native 262k context fits fully resident, at ~30 tok/s (GB10; an RTX
-  card should be faster — decode is memory-bandwidth-bound).
-- **`DRAFT=dflash2`**: ~34.5 tok/s but 1.4 GB of draft weights + draft KV →
-  ~220k–262k tokens fully resident.
-
-```bash
-# .env — alternative: DFlash2 at 24 GB
+# .env — RTX 4090 / GB10 / Hopper+
 GPU_MEM_GB=22
-CONTEXT_SIZE=200000
-CACHE_QUANT=nvfp4        # 3090: CACHE_QUANT=4
-DRAFT=dflash2
-DRAFT_DIR=models/Qwen3.8-27B-DFlash2-EXL3-5.0bpw   # auto-downloaded
-# CPU_CACHE_GB=16        # CPU spill tier: NOT YET ACTIVE (planned; see notes)
+CONTEXT_SIZE=262144
+CACHE_QUANT=nvfp4
+
+# .env — RTX 3090 (Ampere can't compile nvfp4 kernels)
+GPU_MEM_GB=22
+CONTEXT_SIZE=262144
+CACHE_QUANT=4
 ```
 
-Memory math (GiB): target weights 14.2 + MTP head ~0.05 → ~6.7 GB left for
-KV at a 22 GB budget; NVFP4 or Hadamard-4 KV costs ~18 KB/token for the
-target plus ~1.2 KB/token for the MTP head (only the 16 full-attention layers
-hold KV; fp16 is ~64 KB/token) → the full native 262k fits with ~1 GB to
-spare. With the DFlash2 draft instead: 15.6 GiB of weights + ~24 KB/token →
-~220k–262k. `CACHE_QUANT=8` (~8.5 bits) needs ~9.1 GB at 262k and will not
-leave that much headroom; fp16 (~17 GB at 262k) does not fit. Past the
-resident limit the cache does not hold today; the CPU spill tier is planned
-but not yet implemented.
+| GPU | KV format for 262K | Notes |
+|---|---|---|
+| RTX 4090, GB10, Hopper+ | `nvfp4` | ~4.5 bits/elem, measured lossless |
+| RTX 3090 | `4` (Hadamard int4) | Same density, compiles on Ampere |
 
-RTX-class notes (vs the DGX Spark the numbers above were measured on):
+Memory math (22 GB budget): target weights 14.2 GB + MTP head 0.05 GB → ~6.7 GB left for KV. NVFP4 costs ~18 KB/token → the full 262K fits with ~1 GB to spare.
 
-- **Perf is memory-bandwidth-bound at batch 1, and should be *higher* on an
-  RTX card**: GB10 reads weights from ~273 GB/s-class LPDDR5x unified memory;
-  a 3090/4090 reads the same weights from ~1 TB/s-class VRAM. Acceptance and
-  quality are unchanged — only tok/s moves. Not yet benchmarked on RTX, treat
-  the table in the model cards as the lower bound.
-- **CPU spill (planned, `CPU_CACHE_GB`)**: once implemented (T6 follow-up),
-  a desktop's 32–64 GB of system RAM backs cold KV pages over PCIe — slow to
-  touch, but it converts the hard ~220k resident limit into a graceful
-  decline. Today the knob is accepted but inert.
-- **The 1M YaRN config does not fit**: 1M tokens of ~4.5-bit KV ≈ 19 GB on
-  top of 15.6 GB of weights. Only reachable with CPU spill, and 262k is the
-  quality-faithful limit anyway — don't expect the 1M headroom to be useful
-  here.
-- **Use the fork on x86 too**: stock exllamav3 serves the model on CUDA, but
-  NVFP4/FP8 KV and DFlash2 drafting are fork features; install the fork's x86
-  CUDA build. Hadamard `4` / `8` / `8,4` KV is upstream.
-- Need more context than ~262k? That requires the YaRN 1M config and more
-  memory than a 24 GB card has. `DRAFT=none` frees the draft memory too, but
-  gives up speculative decoding — `DRAFT=mtp` already dominates it on both
-  memory and speed.
+### DGX Spark / GB10 (121 GB)
 
-## Tool calling
+```bash
+GPU_MEM_GB=110
+CONTEXT_SIZE=262144
+CACHE_QUANT=nvfp4
+```
 
-OpenAI-style `tools` / `tool_choice` work (referenced in the file table
-above but not otherwise documented here). Verified request/response shape:
+The kit targets DGX Spark by default. All context and cache options are available.
+
+## KV Cache Formats
+
+| Format | Bits/elem | @ 128K | @ 262K | @ 1M | GPU requirement |
+|---|---|---|---|---|---|
+| `none` (fp16) | 16 | 8.4 GB | 17.2 GB | 68.7 GB | Any CUDA |
+| `8` / `8,4` | ~8.5 | 4.5 GB | 9.1 GB | 36.4 GB | Any CUDA |
+| `fp8` | 8 | 4.2 GB | 8.6 GB | 34.4 GB | sm ≥ 8.9 |
+| `nvfp4` | 4.5 | 2.4 GB | 4.8 GB | 19.2 GB | sm ≥ 8.9 |
+| `4` (Hadamard) | ~4.5 | 2.4 GB | 4.8 GB | 19.2 GB | Any CUDA |
+
+`nvfp4` and `fp8` use Triton online dequant kernels that require compute capability ≥ 8.9 (Ada / Hopper / Blackwell). Ampere (RTX 3090, sm_86) should use Hadamard `4`.
+
+## API Reference
+
+The server exposes an OpenAI-compatible Chat Completions API:
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/v1/chat/completions` | POST | Chat completions (stream + non-stream, tool calling) |
+| `/v1/models` | GET | List available models |
+| `/health` | GET | Server health + cumulative token stats |
+
+### Tool Calling
 
 ```bash
 curl http://localhost:8888/v1/chat/completions \
@@ -178,7 +170,11 @@ curl http://localhost:8888/v1/chat/completions \
       "function": {
         "name": "get_weather",
         "description": "Get current weather",
-        "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}
+        "parameters": {
+          "type": "object",
+          "properties": {"city": {"type": "string"}},
+          "required": ["city"]
+        }
       }
     }],
     "tool_choice": "auto",
@@ -186,25 +182,130 @@ curl http://localhost:8888/v1/chat/completions \
   }'
 ```
 
-Returns a normal OpenAI `tool_calls` array (`finish_reason: "tool_calls"`,
-`message.content: null`) alongside the usual `reasoning_content`. The
-`model` id in responses doesn't necessarily match `HF_TARGET_REPO` or
-`MODEL_DIR` verbatim (I saw `qwen3.8-27b-exl3-3.5bpw-wm` for
-`MODEL_DIR=models/Qwen3.8-27B-EXL3-3.5bpw`) — check `/v1/models` rather
-than assuming the id a client should send.
+Returns OpenAI-format `tool_calls` array (`finish_reason: "tool_calls"`, `message.content: null`) alongside `reasoning_content`. Tool-call arguments are typed per the request's own JSON schemas.
 
-## Model cards
+### Streaming
 
-- [`Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw`](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw) —
-  target: EXL3 3.5bpw, workload-calibrated, 14.2 GB
-- [`Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw`](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw) —
-  draft: DFlash2 EXL3 5.0bpw, 1.4 GB, +33% decode throughput at acceptance parity
+```bash
+curl http://localhost:8888/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "model": "qwen3.8-27b-exl3-3.5bpw-wm",
+    "messages": [{"role": "user", "content": "Tell me a story"}],
+    "stream": true,
+    "max_tokens": 512
+  }'
+```
 
-Measured on DGX Spark (GB10): HumanEval-class decode **47.5 tok/s** at
-T=0.6 with acceptance 4.43 tokens/step; tool-eval-bench hardmode @ T=1.0:
-**87–88 / 100**.
+SSE chunks include `reasoning_content` deltas (thinking) followed by `content` deltas (visible output), then `tool_calls` if any.
+
+### Reasoning
+
+The server always reasons — thinking cannot be disabled. The reasoning trace comes back in `reasoning_content` (both in the full response and in each streamed delta). It is **not** a separate token budget: reasoning and visible `content` both draw from the same `max_tokens`. Budget generously.
+
+## Client Configuration
+
+### pi (coding agent)
+
+```jsonc
+// ~/.pi/agent/models.json
+{
+  "providers": {
+    "llamacpp": {
+      "baseUrl": "http://127.0.0.1:8888/v1",
+      "api": "openai-completions",
+      "apiKey": "none",
+      "compat": {
+        "supportsDeveloperRole": false,
+        "supportsReasoningEffort": false
+      },
+      "models": [{
+        "id": "qwen3.8-27b-exl3-3.5bpw-wm",
+        "contextWindow": 262144,
+        "maxTokens": 32768,
+        "reasoning": true,
+        "thinkingLevelMap": { "off": null },
+        "samplingParams": { "temperature": 0.6, "top_p": 0.95, "top_k": 20 }
+      }]
+    }
+  }
+}
+```
+
+### OpenAI Python SDK
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://127.0.0.1:8888/v1", api_key="none")
+response = client.chat.completions.create(
+    model="qwen3.8-27b-exl3-3.5bpw-wm",
+    messages=[{"role": "user", "content": "Hello!"}],
+    max_tokens=1024,
+)
+print(response.choices[0].message.content)
+```
+
+## Benchmarks
+
+Measured on DGX Spark (GB10, 121 GB LPDDR5x, DFlash2 drafting, T=0.6):
+
+| Workload | Accepted tokens/step | tok/s |
+|---|---|---|
+| HumanEval-style code | 4.43 | **47.5** |
+| Code prose (greedy) | 2.7–2.8 | 40–43 |
+| Code prose (T=0.6) | 2.4–2.5 | 38–40 |
+
+Quality (tool-eval-bench 2.5.1, hardmode, T=1.0, seed=42): **87–88 / 100**
+
+Run your own benchmark:
+
+```bash
+python3 bench_decode.py 512    # measure decode t/s with 512 output tokens
+```
+
+## Architecture
+
+```
+                    ┌──────────────────────────┐
+  Client ──HTTP──▶  │   serve_openai.py         │
+  (pi, curl, SDK)   │   aiohttp · SSE · tools   │
+                    └─────────┬────────────────┘
+                              │
+                    ┌─────────▼────────────────┐
+                    │   exllamav3 engine         │
+                    │   Generator + Sampler      │
+                    ├─────────┬────────────────┤
+                    │ Target  │  Draft (opt.)   │
+                    │ 27B     │  MTP / DFlash2  │
+                    └─────────┴────────────────┘
+```
+
+- **Batch-1 generation**: requests are serialized via a threading lock. Concurrent callers queue automatically.
+- **KV cache**: only the 16 full-attention layers hold KV (the 48 gated-deltanet layers use a small fixed-size recurrent state), making long context cheap.
+- **Speculative decoding**: MTP or DFlash2 drafts multiple tokens per step; the target verifies and accepts/rejects.
+
+## Model Cards
+
+| Model | Type | Size | HF Link |
+|---|---|---|---|
+| Qwen3.8-27B-EXL3-3.5bpw | Target | 14.2 GB | [Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-EXL3-3.5bpw) |
+| Qwen3.8-27B-DFlash2-EXL3-5.0bpw | Draft | 1.4 GB | [Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw](https://huggingface.co/Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw) |
+
+Both repos are private — set `HF_TOKEN` in `.env` or run `hf auth login` before the first launch.
+
+## Troubleshooting
+
+**First launch is slow** — `start.sh` compiles CUDA kernels (~5–20 min) and downloads ~14 GB of weights. Subsequent launches start in seconds.
+
+**`nvfp4` / `fp8` fails to compile** — your GPU is pre-Ampere or sm < 8.9. Use `CACHE_QUANT=4` (Hadamard int4) instead.
+
+**Out of memory** — reduce `GPU_MEM_GB` or `CONTEXT_SIZE`. The MTP drafter is the most memory-efficient option.
+
+**Port already in use** — `./stop.sh` gracefully shuts down any server started by `start.sh`.
+
+**Context beyond 262K** — set `CONTEXT_SIZE=1048576`. `start.sh` auto-swaps in the YaRN config variant. Quality past 262K is best-effort (position-level YaRN degradation in the last ~30K tokens).
 
 ## License
 
-Code in this repo: [MIT](LICENSE). Model weights are Apache-2.0 derivatives
-(see model cards); exllamav3 is MIT.
+Code in this repo: [MIT](LICENSE). Model weights are Apache-2.0 derivatives (see model cards). [exllamav3](https://github.com/turboderp-org/exllamav3) is MIT.

@@ -81,7 +81,11 @@ if [ ! -x .venv/bin/python ] \
         return 1
     }
 
-    _step "1/5 creating Python virtualenv" python3 -m venv .venv
+    if [ ! -x .venv/bin/python ]; then
+        _step "1/5 creating Python virtualenv" python3 -m venv .venv
+    else
+        echo "  [ ok ] 1/5 Python virtualenv already present (skipped)"
+    fi
     _quiet_step "2/5 build tools (pip, setuptools, wheel)" \
         .venv/bin/pip install --quiet --upgrade pip setuptools wheel typing_extensions packaging
     # GPU torch + its NVIDIA runtime deps; PyPI stays primary so the
