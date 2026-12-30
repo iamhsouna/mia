@@ -5,6 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 # Explicit env var beats .env; .env beats built-in default
 ENV_PORT="${PORT:-}"
+# shellcheck disable=SC1091
 [ -f .env ] && source .env
 PORT="${ENV_PORT:-${PORT:-8888}}"
 

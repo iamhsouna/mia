@@ -29,7 +29,7 @@ The inference engine is the [MiaAI-Lab exllamav3 fork](https://github.com/MiaAI-
 | | |
 |---|---|
 | **One command** | `./start.sh` bootstraps everything: venv, CUDA kernels, model weights, server |
-| **Speculative decoding** | MTP (built-in, zero download) or DFlash2 (+33% throughput) |
+| **Speculative decoding** | MTP (built-in, zero download) or DFlash2 (~+15% vs MTP, +33% vs bf16 draft) |
 | **Full 262K context** | Fits on a 24 GB GPU with NVFP4 KV cache |
 | **OpenAI API** | Drop-in for any tool that speaks `POST /v1/chat/completions` |
 | **Tool calling** | OpenAI `tools`/`tool_choice` with typed parameters |
@@ -68,7 +68,8 @@ mia/
 ├── run.sh                # detached launcher (background via nohup)
 ├── .env.example          # all configuration knobs documented
 ├── tools/
-│   └── serve_openai.py   # OpenAI-compatible server (637 lines)
+│   └── serve_openai.py   # OpenAI-compatible server
+├── tests/                # unit tests (no GPU or downloads required)
 ├── bench_decode.py       # decode tokens/s benchmark tool
 ├── model-cards/          # Hugging Face model cards
 └── models/               # weight directories (auto-downloaded)
@@ -83,7 +84,7 @@ All knobs live in `.env`. Key settings:
 | `MODEL_DIR` | `models/Qwen3.8-27B-EXL3-3.5bpw` | Target model path (auto-downloaded if missing) |
 | `DRAFT` | `mtp` | Speculative method: `mtp` / `dflash2` / `none` |
 | `CONTEXT_SIZE` | `262144` | KV cache in tokens (262K native, 1M via YaRN) |
-| `CACHE_QUANT` | `none` | KV format: `none` / `8` / `8,4` / `4` / `fp8` / `nvfp4` |
+| `CACHE_QUANT` | `nvfp4` | KV format: `none` / `8` / `8,4` / `4` / `fp8` / `nvfp4` (`.env.example` default; `none` if unset) |
 | `GPU_MEM_GB` | auto | GPU memory budget in GB (auto-detected when unset) |
 | `PORT` | `8888` | HTTP listen port |
 | `HOST` | `0.0.0.0` | Bind address (`127.0.0.1` for local only) |
@@ -95,12 +96,12 @@ Run `./start.sh` after editing `.env`. It re-creates `.env` from the example on 
 | Method | Extra weights | KV overhead | Best for |
 |---|---|---|---|
 | **MTP** (default) | ~50 MB (built-in) | ~20% less KV/token | 24 GB GPUs — full 262K context fits |
-| **DFlash2** | 1.4 GB draft model | ~5 KB/token draft KV | Max throughput — +33% over MTP |
+| **DFlash2** | 1.4 GB draft model | ~5 KB/token draft KV | Max throughput — ~+15% vs MTP (+33% vs bf16 draft) |
 | **none** | — | — | Baseline, no speculation |
 
 **MTP** uses the multi-token-prediction head shipped inside the target checkpoint. No download, minimal memory footprint, and the full native 262K context fits on a 24 GB card.
 
-**DFlash2** is a dedicated block-diffusion drafter that drafts up to 7 tokens per pass. At the cost of 1.4 GB of weights + draft KV, it delivers +33% decode throughput with acceptance at parity.
+**DFlash2** is a dedicated block-diffusion drafter that drafts up to 7 tokens per pass. At the cost of 1.4 GB of weights + draft KV, the 5.0bpw EXL3 quant delivers ~+15% higher throughput than MTP (+33% over the bf16 draft) with acceptance at parity.
 
 ## GPU Recipes
 
@@ -298,13 +299,21 @@ Both repos are private — set `HF_TOKEN` in `.env` or run `hf auth login` befor
 
 **First launch is slow** — `start.sh` compiles CUDA kernels (~5–20 min) and downloads ~14 GB of weights. Subsequent launches start in seconds.
 
-**`nvfp4` / `fp8` fails to compile** — your GPU is pre-Ampere or sm < 8.9. Use `CACHE_QUANT=4` (Hadamard int4) instead.
+**`nvfp4` / `fp8` fails to compile** — your GPU is Ampere or older (`sm < 8.9`, e.g. RTX 3090). Use `CACHE_QUANT=4` (Hadamard int4) instead.
 
 **Out of memory** — reduce `GPU_MEM_GB` or `CONTEXT_SIZE`. The MTP drafter is the most memory-efficient option.
 
 **Port already in use** — `./stop.sh` gracefully shuts down any server started by `start.sh`.
 
 **Context beyond 262K** — set `CONTEXT_SIZE=1048576`. `start.sh` auto-swaps in the YaRN config variant. Quality past 262K is best-effort (position-level YaRN degradation in the last ~30K tokens).
+
+## Testing
+
+Run the lightweight unit test suite (no GPU, CUDA, or model downloads required):
+
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## License
 

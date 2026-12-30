@@ -3,3 +3,9 @@
 models/
 # runtime: server conversation log
 jobs.jsonl
+# Python / tooling caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+

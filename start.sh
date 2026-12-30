@@ -134,7 +134,8 @@ fi
 
 PYTHON=.venv/bin/python
 # venv tools (ninja, …) must stay findable for the engine's JIT fallback.
-export PATH="$(pwd)/.venv/bin:$PATH"
+VENV_BIN="$(pwd)/.venv/bin"
+export PATH="${VENV_BIN}:$PATH"
 
 MODEL_DIR="${MODEL_DIR:?MODEL_DIR must be set in .env}"
 PORT="${PORT:-8888}"

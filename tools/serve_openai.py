@@ -34,9 +34,23 @@ Launch (from repo root):
   .venv/bin/python tools/serve_openai.py \
       -m models/Qwen3.8-27B-EXL3-3.5bpw -gs 22 -cs 262144 -cq nvfp4 --port 8888
 """
-import argparse, json, os, re, sys, time, threading, uuid
+import argparse
+import asyncio
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from aiohttp import web
+try:
+    from aiohttp import web
+except ImportError:  # pragma: no cover - allow importing pure helpers without aiohttp
+    web = None
 
 MODEL_DIR = "test_models/Qwen3.8-27B-exl3-3.5bpw-wm"
 DRAFT_DIR = "mtp"   # default drafting method: MTP head (no external draft model)
@@ -66,7 +80,7 @@ def _result_new_tokens(r):
         return 0
     try:
         return int(ids.shape[-1])
-    except Exception:
+    except (AttributeError, IndexError, TypeError, ValueError):
         return 0
 
 TOOL_CALL_OPEN = "<tool_call>"
@@ -79,8 +93,7 @@ def build_model(argv, use_draft = True):
 
     # The one-time JIT build of the CUDA extension can look like a hang;
     # say so before the import below blocks on it.
-    try:
-        import importlib.util, os
+    with contextlib.suppress(ImportError, OSError, ValueError):
         if importlib.util.find_spec("exllamav3_ext") is None:
             _root = os.environ.get("TORCH_EXTENSIONS_DIR",
                                    os.path.expanduser("~/.cache/torch_extensions"))
@@ -89,15 +102,13 @@ def build_model(argv, use_draft = True):
                         for _, _dirs, _ in os.walk(_root) for d in _dirs)):
                 print(" == compiling the CUDA extension "
                       "(one-time; a few minutes of silence is normal) ...", flush = True)
-    except Exception:
-        pass
 
-    from exllamav3 import model_init, Generator
+    from exllamav3 import Generator, model_init
     parser = ArgumentParser()
     model_init.add_args(parser, add_draft_model_args = use_draft)
     args = parser.parse_args(argv)
     if use_draft:
-        model, config, cache, tokenizer, draft_model, draft_config, draft_cache = \
+        model, _config, cache, tokenizer, draft_model, _draft_config, draft_cache = \
             model_init.init(args, progress = True)
         generator = Generator(
             model, cache, tokenizer,
@@ -107,7 +118,7 @@ def build_model(argv, use_draft = True):
             # match model_init's max_history sizing, which reads the same caps.
         )
     else:
-        model, config, cache, tokenizer = model_init.init(args, progress = True)
+        model, _config, cache, tokenizer = model_init.init(args, progress = True)
         generator = Generator(model, cache, tokenizer)
     return generator, tokenizer
 
@@ -227,7 +238,7 @@ def parse_tool_calls(text, tool_schemas = None):
         name = fm.group(1).strip()
         args = {}
         for pm in re.finditer(r"<parameter=([^>]+)>\n?(.*?)\n?</parameter>",
-                              block[fm.end():], flags = re.S):
+                              block[fm.end():], flags = re.DOTALL):
             args[pm.group(1).strip()] = pm.group(2)
         if tool_schemas:
             args = coerce_tool_args(args, tool_schemas.get(name))
@@ -296,8 +307,8 @@ def generate_full(generator, tokenizer, messages, max_tokens, temperature,
         messages, add_generation_prompt = True, enable_thinking = True,
         tools = tools)
     prompt_toks = int(input_ids.shape[-1])
-    from exllamav3.generator.sampler.presets import ComboSampler
     from exllamav3 import Job
+    from exllamav3.generator.sampler.presets import ComboSampler
     forced_choice = tool_choice not in (None, "auto", "none")
     reason = "max_new_tokens"
     text = ""
@@ -376,32 +387,49 @@ async def health(request):
 
 
 def parse_request(body):
+    if not isinstance(body, dict):
+        return None, "request body must be a JSON object"
     messages = body.get("messages")
     if not messages or not isinstance(messages, list):
         return None, "`messages` (list) is required"
-    max_tokens = int(body.get("max_tokens") or
-                     body.get("max_completion_tokens") or 1024)
-    temperature = float(body.get("temperature", 0.6))
-    top_p = float(body.get("top_p", 0.95))
-    top_k = int(body.get("top_k", 20))
-    seed = body.get("seed")
+    if not all(isinstance(m, dict) for m in messages):
+        return None, "each entry in `messages` must be an object"
+    raw_max = body.get("max_tokens")
+    if raw_max is None:
+        raw_max = body.get("max_completion_tokens")
+    try:
+        max_tokens = 1024 if raw_max is None else int(raw_max)
+        raw_temp = body.get("temperature")
+        temperature = 0.6 if raw_temp is None else float(raw_temp)
+        raw_top_p = body.get("top_p")
+        top_p = 0.95 if raw_top_p is None else float(raw_top_p)
+        raw_top_k = body.get("top_k")
+        top_k = 20 if raw_top_k is None else int(raw_top_k)
+        raw_seed = body.get("seed")
+        seed = int(raw_seed) if raw_seed is not None else None
+    except (TypeError, ValueError) as e:
+        return None, f"invalid numeric parameter: {e}"
+    if max_tokens <= 0:
+        return None, "`max_tokens` must be a positive integer"
     tools = body.get("tools") or None
     stop = body.get("stop")
     if isinstance(stop, str):
         stop = [stop]
     elif not isinstance(stop, list):
         stop = None
-    return dict(
-        messages = normalize_messages(messages),
-        max_tokens = max_tokens, temperature = temperature,
-        top_p = top_p, top_k = top_k,
-        seed = int(seed) if seed is not None else None,
-        tools = tools,
-        tool_choice = body.get("tool_choice"),
-        stop = stop,
-        stream = bool(body.get("stream", False)),
-        model_id = body.get("model", "qwen3.8-27b-exl3-3.5bpw-wm"),
-    ), None
+    return {
+        "messages": normalize_messages(messages),
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "top_p": top_p,
+        "top_k": top_k,
+        "seed": seed,
+        "tools": tools,
+        "tool_choice": body.get("tool_choice"),
+        "stop": stop,
+        "stream": bool(body.get("stream", False)),
+        "model_id": body.get("model", "qwen3.8-27b-exl3-3.5bpw-wm"),
+    }, None
 
 
 async def chat_completions(request):
@@ -418,16 +446,15 @@ async def chat_completions(request):
                        "type": "invalid_request_error",
                        "code": "request_entity_too_large"}},
             status = 413)
-    except Exception:
+    except (ValueError, TypeError):
         return web.json_response({"error": {"message": "invalid JSON"}}, status = 400)
     req, err = parse_request(body)
     if err:
         return web.json_response({"error": {"message": err}}, status = 400)
 
-    import asyncio
     if not req["stream"]:
         try:
-            text, calls, finish, ptoks, otoks, reasoning, content = await asyncio.to_thread(
+            _text, calls, finish, ptoks, otoks, reasoning, content = await asyncio.to_thread(
                 generate_full, generator, tokenizer, req["messages"],
                 req["max_tokens"], req["temperature"], req["top_p"], req["top_k"],
                 req["seed"], req["tools"], req["tool_choice"], req["stop"])
@@ -469,14 +496,14 @@ async def chat_completions(request):
 
         def worker():
             try:
-                text, calls, finish, ptoks, otoks, reasoning, content = generate_full(
+                _text, calls, finish, _ptoks, _otoks, reasoning, content = generate_full(
                     generator, tokenizer, req["messages"], req["max_tokens"],
                     req["temperature"], req["top_p"], req["top_k"],
                     req["seed"], req["tools"], req["tool_choice"], req["stop"],
                     on_text = None if forced_choice else on_text)
                 loop.call_soon_threadsafe(queue.put_nowait,
                                           ("done", (calls, finish, reasoning, content)))
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - report worker error on SSE stream
                 loop.call_soon_threadsafe(queue.put_nowait, ("error", str(e)))
         loop.run_in_executor(None, worker)
 
@@ -539,7 +566,8 @@ async def chat_completions(request):
                         pending = TOOL_CALL_OPEN + rest
                     return
                 cut = len(pending) if final else max(0, len(pending) - HOLD_BACK)
-                await send({"content": pending[:cut]})
+                if cut > 0:
+                    await send({"content": pending[:cut]})
                 pending = pending[cut:]
                 return
 
@@ -576,8 +604,7 @@ async def chat_completions(request):
     return resp
 
 
-def main():
-    global MODEL_DIR, DRAFT_DIR, PORT
+def build_arg_parser():
     ap = argparse.ArgumentParser()
     ap.add_argument("-m", "--model", default = MODEL_DIR)
     ap.add_argument("-dm", "--draft_model", default = DRAFT_DIR,
@@ -600,10 +627,13 @@ def main():
                     help = "max request body size in MiB (aiohttp's built-in "
                            "default is 1 MiB, far too small for a full tool "
                            "set + a long transcript)")
-    args = ap.parse_args()
-    _draft = args.draft_model.lower()
-    use_mtp = _draft == "mtp"
-    use_draft = _draft not in ("none", "", "-")
+    return ap
+
+
+def build_engine_argv(args):
+    draft = args.draft_model.lower()
+    use_mtp = draft == "mtp"
+    use_draft = draft not in ("none", "", "-")
     argv = ["-m", args.model,
             "-gs", str(args.grid_size), "-cs", str(args.cache_size)]
     if use_mtp:
@@ -614,12 +644,22 @@ def main():
         argv += ["-cq", args.cache_quant]
     if args.cpu_cache_size:
         argv += ["-ccs", str(args.cpu_cache_size)]
+    return argv, use_draft, use_mtp
+
+
+def main(argv = None):
+    args = build_arg_parser().parse_args(argv)
+    if web is None:
+        raise ModuleNotFoundError(
+            "aiohttp is required to run the HTTP server; install it with `pip install aiohttp`."
+        )
+    engine_argv, use_draft, use_mtp = build_engine_argv(args)
 
     print(f" == loading {args.model}"
           + (" + MTP head" if use_mtp else
              (f" + draft {args.draft_model}" if use_draft else " (no draft)"))
           + " ...", flush = True)
-    generator, tokenizer = build_model(argv, use_draft = use_draft)
+    generator, tokenizer = build_model(engine_argv, use_draft = use_draft)
     stats["context_length"] = int(args.cache_size)
     print(" == model ready; accepting requests", flush = True)
 
